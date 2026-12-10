@@ -1,4 +1,19 @@
 /**
+ * Normalizes a `whatYouNeed` selector to an array. Accepts the documented
+ * array form plus, for convenience, a single string / RegExp / predicate —
+ * anything else becomes an empty list so the matcher (which calls .some)
+ * never crashes on bad input.
+ */
+function normalizeWhatYouNeed(whatYouNeed) {
+  if (whatYouNeed == null) return [];
+  if (Array.isArray(whatYouNeed)) return whatYouNeed;
+  if (typeof whatYouNeed === "string" || whatYouNeed instanceof RegExp || typeof whatYouNeed === "function") {
+    return [whatYouNeed];
+  }
+  return [];
+}
+
+/**
  * Matches an entry name against a `whatYouNeed` list. Supports string
  * (case-insensitive exact match — matches the original isomorphic-unzip's
  * behavior), RegExp, and predicate function. Shared between the sync
@@ -6,7 +21,8 @@
  * never drift between the two.
  */
 function matchesWhatYouNeed(entryName, whatYouNeed) {
-  return whatYouNeed.some((want) => {
+  const wants = normalizeWhatYouNeed(whatYouNeed);
+  return wants.some((want) => {
     if (typeof want === "string") {
       return entryName.toLowerCase() === want.toLowerCase();
     }
@@ -20,4 +36,4 @@ function matchesWhatYouNeed(entryName, whatYouNeed) {
   });
 }
 
-module.exports = { matchesWhatYouNeed };
+module.exports = { matchesWhatYouNeed, normalizeWhatYouNeed };

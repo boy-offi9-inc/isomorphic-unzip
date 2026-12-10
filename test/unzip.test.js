@@ -333,3 +333,111 @@ test("browser streamInput rejects a Node file-path string with a clear error", a
     /isn't available in browser environments/
   );
 });
+
+test("extractStream rejects a truncated archive instead of resolving", async () => {
+  const zipBytes = makeTestZip();
+  // Cut off the tail: loses the central directory + EOCD, fflate itself stays silent.
+  const truncated = zipBytes.subarray(0, zipBytes.length - 5);
+  const unzip = new Unzip(truncated);
+  const seen = [];
+  await assert.rejects(
+    () =>
+      unzip.extractStream([/^assets\//], {
+        onEntry(name) {
+          seen.push(name);
+        },
+      }),
+    /truncated or not a zip/
+  );
+  // Entry data may still have streamed out, but the promise must not resolve.
+});
+
+test("extractStream resolves on a complete archive streamed in tiny chunks", async () => {
+  const zipBytes = makeTestZip();
+  const unzip = new Unzip(zipBytes);
+  // One byte per chunk forces the EOCD to land mid-stream and the tail check
+  // to run against a tiny final chunk.
+  async function* oneByteAtATime() {
+    for (let i = 0; i < zipBytes.length; i++) yield zipBytes.subarray(i, i + 1);
+  }
+  await unzip.extractStream([/^assets\//], {}, oneByteAtATime());
+});
+
+test("extractStream rejects when onEnd throws instead of hanging", async () => {
+  const zipBytes = makeTestZip();
+  const unzip = new Unzip(zipBytes);
+  await assert.rejects(
+    () =>
+      unzip.extractStream(["AndroidManifest.xml"], {
+        onEnd() {
+          throw new Error("onEnd boom");
+        },
+      }),
+    /onEnd boom/
+  );
+});
+
+test("chunkBytes rejects a non-positive or non-integer chunkSize", () => {
+  const { chunkBytes } = require("../src/stream");
+  for (const bad of [0, -1, -100, 1.5, NaN, Infinity]) {
+    assert.throws(() => [...chunkBytes(new Uint8Array(10), bad)], /positive integer/);
+  }
+});
+
+test("extractToDir resolves only after all write streams flush", async () => {
+  const { extractToDir, zipEntriesAsync } = require("../src/index");
+  // 3 MB of pseudo-random content: big enough that the old fire-and-forget
+  // ws.end() left the file unflushed when the promise resolved.
+  const big = Buffer.alloc(3 * 1024 * 1024);
+  for (let i = 0; i < big.length; i += 4096) big[i] = i & 0xff;
+  const zipBytes = await zipEntriesAsync({ "big.bin": big });
+  const unzip = new Unzip(zipBytes);
+  const destDir = fs.mkdtempSync(path.join(os.tmpdir(), "iu-flush-"));
+  try {
+    const written = await extractToDir(unzip, ["big.bin"], destDir);
+    assert.equal(written.length, 1);
+    const onDisk = fs.readFileSync(path.join(destDir, "big.bin"));
+    assert.equal(onDisk.length, big.length, "file must be fully written when the promise resolves");
+    assert.ok(onDisk.equals(big), "content must match");
+  } finally {
+    fs.rmSync(destDir, { recursive: true, force: true });
+  }
+});
+
+test("extractToDir rejects on a write-stream error (no uncaughtException)", async () => {
+  const { extractToDir, zipEntriesAsync } = require("../src/index");
+  const zipBytes = await zipEntriesAsync({ "x.txt": "content" });
+  const unzip = new Unzip(zipBytes);
+  // Write to a path that is actually a directory → createWriteStream errors EISDIR.
+  const destDir = fs.mkdtempSync(path.join(os.tmpdir(), "iu-wserr-"));
+  fs.mkdirSync(path.join(destDir, "x.txt"));
+  let uncaught = null;
+  const handler = (err) => {
+    uncaught = err;
+  };
+  process.on("uncaughtException", handler);
+  try {
+    await assert.rejects(() => extractToDir(unzip, ["x.txt"], destDir), Error);
+    assert.equal(uncaught, null, "write-stream errors must reject, not crash the process");
+  } finally {
+    process.removeListener("uncaughtException", handler);
+    fs.rmSync(destDir, { recursive: true, force: true });
+  }
+});
+
+test("streamExtract accepts a single string/RegExp/predicate for whatYouNeed", async () => {
+  const zipBytes = makeTestZip();
+  const unzip = new Unzip(zipBytes);
+  let count = 0;
+  await unzip.extractStream("AndroidManifest.xml", {
+    onEntry() {
+      count++;
+    },
+  });
+  assert.equal(count, 1, "a bare string selector should match exactly one entry");
+});
+
+test("the ESM entry exports extractToDir", async () => {
+  const mod = await import("../src/index.mjs");
+  assert.equal(typeof mod.extractToDir, "function", "types declare extractToDir; the ESM entry must export it");
+});

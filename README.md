@@ -114,7 +114,7 @@ await unzip.getBufferAsync(['AndroidManifest.xml', /^assets\//], (entryName) => 
 ### Creating a zip (not in the original — this library was extract-only before)
 
 ```js
-const { zipEntries, zipEntriesAsync } = require('isomorphic-unzip');
+const { zipEntries, zipEntriesAsync } = require('@boy-offi9-inc/isomorphic-unzip');
 
 // callback
 zipEntries({ 'hello.txt': 'hello world' }, (err, zipBytes) => { /* ... */ });
@@ -150,7 +150,7 @@ Memory behavior depends on what you constructed `Unzip` with:
 **`extractToDir` (Node only)** builds on `extractStream` to write matched entries straight to disk, without ever holding their contents as Buffers:
 
 ```js
-const { extractToDir } = require('isomorphic-unzip');
+const { extractToDir } = require('@boy-offi9-inc/isomorphic-unzip');
 
 const written = await extractToDir(unzip, [/^assets\//], './out');
 // written: string[] — full paths of everything extracted

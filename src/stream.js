@@ -12,9 +12,26 @@ const { matchesWhatYouNeed } = require("./match");
  * doesn't hold them all in memory simultaneously.
  */
 function* chunkBytes(bytes, chunkSize) {
+  if (!Number.isFinite(chunkSize) || !Number.isInteger(chunkSize) || chunkSize <= 0) {
+    throw new TypeError(`chunkBytes: chunkSize must be a positive integer, got ${chunkSize}`);
+  }
   for (let i = 0; i < bytes.length; i += chunkSize) {
     yield bytes.subarray(i, i + chunkSize);
   }
+}
+
+// A complete zip ends with the End Of Central Directory record (signature
+// 0x06054b50 LE = "PK\x05\x06"). fflate does not surface it, so scan the final
+// chunk for it — requiring room for the record's fixed 22-byte header so random
+// entry data containing those four bytes cannot be mistaken for the real EOCD.
+function endsWithEocd(tail) {
+  if (!tail || tail.length < 22) return false;
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 0x05 && tail[i + 3] === 0x06) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // See core.js's rethrowWithContext — same reasoning, duplicated here rather
@@ -49,6 +66,9 @@ function contextualizeError(err) {
  * @returns {Promise<void>}
  */
 function streamExtract(chunks, whatYouNeed, handlers) {
+  if (whatYouNeed != null && !Array.isArray(whatYouNeed)) {
+    whatYouNeed = [whatYouNeed];
+  }
   return new Promise((resolve, reject) => {
     let settled = false;
     const settleReject = (err) => {
@@ -62,12 +82,26 @@ function streamExtract(chunks, whatYouNeed, handlers) {
 
     let pendingFiles = 0;
     let sourceEnded = false;
+    // The tail of the input: a complete zip ends with the End Of Central
+    // Directory record (signature 0x06054b50 LE = "PK\x05\x06"), which fflate
+    // itself does not surface, so we check for it to tell a complete archive
+    // from a truncated one.
+    let lastChunk = null;
 
     const maybeResolve = () => {
       if (settled) return;
       if (sourceEnded && pendingFiles === 0) {
         settled = true;
-        if (handlers.onEnd) handlers.onEnd();
+        // onEnd throwing must not leave the returned promise pending forever
+        // (the caller's only completion signal); surface the throw as a rejection.
+        if (handlers.onEnd) {
+          try {
+            handlers.onEnd();
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+            return;
+          }
+        }
         resolve();
       }
     };
@@ -96,9 +130,21 @@ function streamExtract(chunks, whatYouNeed, handlers) {
       try {
         for await (const chunk of chunks) {
           if (settled) return;
-          unzipper.push(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk), false);
+          const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+          lastChunk = bytes;
+          unzipper.push(bytes, false);
         }
         if (settled) return;
+        // A truncated archive: fflate accepts the final push without ever
+        // having delivered a complete central directory, so no error fires and
+        // the sync path would have rejected. Refuse to report silent success:
+        // a real zip ends with the End Of Central Directory record (PK\x05\x06).
+        if (!endsWithEocd(lastChunk)) {
+          settleReject(new Error(
+            "The input ended before a complete zip structure was found — the archive is truncated or not a zip file."
+          ));
+          return;
+        }
         unzipper.push(new Uint8Array(0), true);
         sourceEnded = true;
         maybeResolve();
